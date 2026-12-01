@@ -1,104 +1,156 @@
 import 'dart:io';
 import 'package:csv/csv.dart';
-import 'package:excel/excel.dart';
-import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import '../models/dose_log_report_item.dart';
+import '../database/database_helper.dart';
+import '../models/medicine.dart';
 
 class ReportExportService {
-  final DateFormat _dateFmt = DateFormat('yyyy-MM-dd');
-  final DateFormat _timeFmt = DateFormat('hh:mm a');
-
-  Map<String, dynamic> _computeSummary(List<DoseLogReportItem> logs) {
-    if (logs.isEmpty) {
-      return {'total': 0, 'taken': 0, 'missed': 0, 'adherenceRate': '0.0%'};
+  static int _daysForTimeframe(String timeframe) {
+    switch (timeframe.toLowerCase()) {
+      case 'daily':
+        return 1;
+      case 'weekly':
+        return 7;
+      case 'monthly':
+        return 30;
+      default:
+        return 7;
     }
-    final total = logs.length;
-    final taken = logs.where((l) => l.status.toLowerCase() == 'taken').length;
-    final missed = logs.where((l) => l.status.toLowerCase() == 'missed').length;
-    final rate = ((taken / total) * 100).toStringAsFixed(1);
-
-    return {
-      'total': total,
-      'taken': taken,
-      'missed': missed,
-      'adherenceRate': '$rate%',
-    };
   }
 
-  Future<void> exportToExcel({
-    required List<DoseLogReportItem> logs,
-    required DateTime startDate,
-    required DateTime endDate,
-  }) async {
-    final excel = Excel.createExcel();
-    const String sheetName = 'Adherence Report';
-    excel.rename('Sheet1', sheetName);
-    final Sheet sheet = excel[sheetName];
+  static Medicine? _findMatchingMedicine(
+    String logMedName,
+    List<Medicine> medicines,
+  ) {
+    final normalized = logMedName.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
 
-    final summary = _computeSummary(logs);
-
-    // Styling
-    final titleStyle = CellStyle(bold: true, fontSize: 14);
-    final headerStyle = CellStyle(
-      bold: true,
-      backgroundColorHex: ExcelColor.fromHexString('#1E3A8A'),
-      fontColorHex: ExcelColor.fromHexString('#FFFFFF'),
-    );
-
-    // Title & Summary Block
-    sheet.appendRow([TextCellValue('MEDREMIND - CLINICAL ADHERENCE REPORT')]);
-    sheet.cell(CellIndex.indexByString('A1')).cellStyle = titleStyle;
-
-    sheet.appendRow([
-      TextCellValue('Period:'),
-      TextCellValue('${_dateFmt.format(startDate)} to ${_dateFmt.format(endDate)}'),
-      TextCellValue('Adherence Rate:'),
-      TextCellValue(summary['adherenceRate']),
-    ]);
-    sheet.appendRow([TextCellValue('')]); // Spacer
-
-    // Table Headers
-    final headers = [
-      'Date',
-      'Scheduled Time',
-      'Medication',
-      'Dosage',
-      'Status',
-      'Actual Taken Time',
-      'Remaining Stock',
-      'Notes',
-    ];
-    sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
-
-    final int headerRowIndex = sheet.maxRows - 1;
-    for (int col = 0; col < headers.length; col++) {
-      sheet.cell(CellIndex.indexByColumnRow(columnIndex: col, rowIndex: headerRowIndex)).cellStyle = headerStyle;
+    for (final med in medicines) {
+      if (med.name.trim().toLowerCase() == normalized ||
+          med.companyName.trim().toLowerCase() == normalized ||
+          med.saltComposition.trim().toLowerCase() == normalized) {
+        return med;
+      }
     }
 
-    // Add Data Rows
-    for (final item in logs) {
-      sheet.appendRow([
-        TextCellValue(_dateFmt.format(item.scheduledTime)),
-        TextCellValue(_timeFmt.format(item.scheduledTime)),
-        TextCellValue(item.medicationName),
-        TextCellValue(item.dosage),
-        TextCellValue(item.status),
-        TextCellValue(item.takenTime != null ? _timeFmt.format(item.takenTime!) : '-'),
-        IntCellValue(item.remainingStock),
-        TextCellValue(item.notes ?? ''),
+    for (final med in medicines) {
+      if (med.name.toLowerCase().contains(normalized) ||
+          normalized.contains(med.name.toLowerCase()) ||
+          (med.companyName.isNotEmpty &&
+              med.companyName.toLowerCase().contains(normalized))) {
+        return med;
+      }
+    }
+
+    return null;
+  }
+
+  /// Builds complete report rows covering all matching logs PLUS every active
+  /// medicine in the database so no prescribed medicine is omitted.
+  static Future<List<List<dynamic>>> buildDoctorReportRows({
+    required String timeframe,
+  }) async {
+    final days = _daysForTimeframe(timeframe);
+    final logs = await DatabaseHelper.instance.getLogsForDays(days);
+    final List<Medicine> medicines =
+        await DatabaseHelper.instance.getAllMedicines();
+
+    final List<List<dynamic>> rows = [
+      [
+        'Report Timeframe',
+        'Log Date/Time',
+        'Medicine',
+        'Company Name',
+        'Salt Composition',
+        'Dosage',
+        'Frequency',
+        'Schedule Time',
+        'Status',
+        'Current Stock',
+      ],
+    ];
+
+    final Set<String> includedMedicineKeys = {};
+
+    for (final log in logs) {
+      final medName = (log['medicineName'] ?? '') as String;
+      final matchedMed = _findMatchingMedicine(medName, medicines);
+
+      final company = matchedMed?.companyName.isNotEmpty == true
+          ? matchedMed!.companyName
+          : medName;
+      final salts = matchedMed?.saltComposition ?? '';
+      final dosage = (log['dosage'] ?? '').toString().isNotEmpty
+          ? (log['dosage'] ?? '').toString()
+          : (matchedMed?.dosage ?? salts);
+      final frequency = matchedMed?.frequency ?? '';
+      final scheduleTime = matchedMed?.scheduleTime ?? '';
+      final stock = matchedMed?.inventoryCount.toString() ?? '';
+
+      if (matchedMed != null) {
+        includedMedicineKeys.add(
+          matchedMed.id?.toString() ?? matchedMed.name.toLowerCase(),
+        );
+      } else if (medName.trim().isNotEmpty) {
+        includedMedicineKeys.add(medName.trim().toLowerCase());
+      }
+
+      rows.add([
+        timeframe,
+        log['dateTime'] ?? '',
+        matchedMed?.name.isNotEmpty == true ? matchedMed!.name : medName,
+        company,
+        salts,
+        dosage,
+        frequency,
+        scheduleTime,
+        log['status'] ?? '',
+        stock,
       ]);
     }
 
-    final fileBytes = excel.save();
-    if (fileBytes == null) return;
+    // Ensure every medicine in the user's list is present even without logs yet
+    for (final med in medicines) {
+      final key = med.id?.toString() ?? med.name.toLowerCase();
+      if (!includedMedicineKeys.contains(key)) {
+        rows.add([
+          timeframe,
+          DateTime.now().toIso8601String(),
+          med.name,
+          med.companyName.isNotEmpty ? med.companyName : med.name,
+          med.saltComposition,
+          med.dosage.isNotEmpty ? med.dosage : med.saltComposition,
+          med.frequency,
+          med.scheduleTime,
+          'Active Prescription (No logs in last $days day(s))',
+          med.inventoryCount,
+        ]);
+      }
+    }
 
-    final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/MedRemind_Report.xlsx')
-      ..createSync(recursive: true)
-      ..writeAsBytesSync(fileBytes);
+    return rows;
+  }
 
-    await Share.shareXFiles([XFile(file.path)], subject: 'MedRemind Adherence Report');
+  static Future<void> exportDoctorReport({
+    required String timeframe, // 'Daily', 'Weekly', or 'Monthly'
+  }) async {
+    final rows = await buildDoctorReportRows(timeframe: timeframe);
+    final String csvData = const ListToCsvConverter().convert(rows);
+
+    final Directory dir = await getTemporaryDirectory();
+    final String safeLabel = timeframe.toLowerCase().replaceAll(' ', '_');
+    final String filePath =
+        '${dir.path}/medremind_doctor_report_$safeLabel.csv';
+
+    final File file = File(filePath);
+    await file.writeAsString(csvData);
+
+    await Share.shareXFiles(
+      [XFile(filePath)],
+      subject: 'MedRemind $timeframe Adherence & Medication Report',
+      text:
+          'Attached is my $timeframe medication adherence report from MedRemind.',
+    );
   }
 }
