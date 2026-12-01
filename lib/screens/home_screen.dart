@@ -48,28 +48,100 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Opens the PDF Report Preview screen for doctor consultation
-  void _openPdfPreview() {
+  /// Opens the PDF Report Preview screen for doctor consultation
+  Future<void> _openPdfPreview() async {
     final endDate = DateTime.now();
     final startDate = endDate.subtract(const Duration(days: 30));
 
-    // Sample log data (replace with actual database query when ready)
-    final List<DoseLogReportItem> logs = [
-      DoseLogReportItem(
-        scheduledTime: DateTime.now().subtract(const Duration(hours: 4)),
-        takenTime: DateTime.now().subtract(const Duration(hours: 3, minutes: 55)),
-        medicationName: 'Paracetamol',
-        dosage: '500mg',
-        status: 'Taken',
-        remainingStock: 14,
-        notes: 'After meal',
-      ),
-    ];
+    final rawLogs = await DatabaseHelper.instance.getLogsForDays(30);
+    final medicines = await DatabaseHelper.instance.getAllMedicines();
+
+    final List<DoseLogReportItem> reportItems = [];
+    final Set<String> includedMedNames = {};
+
+    // 1. Add all real logged doses from the last 30 days
+    for (final log in rawLogs) {
+      final medName = (log['medicineName'] ?? 'Unknown').toString();
+      final matchedMed = medicines.where(
+        (m) =>
+            m.name.toLowerCase() == medName.toLowerCase() ||
+            m.companyName.toLowerCase() == medName.toLowerCase(),
+      );
+
+      final med = matchedMed.isNotEmpty ? matchedMed.first : null;
+      final displayTitle = med != null
+          ? (med.companyName.isNotEmpty
+              ? (med.saltComposition.isNotEmpty
+                  ? '${med.companyName} (${med.saltComposition})'
+                  : med.companyName)
+              : med.name)
+          : medName;
+
+      includedMedNames.add(medName.toLowerCase());
+      if (med != null) {
+        includedMedNames.add(med.name.toLowerCase());
+        includedMedNames.add(med.companyName.toLowerCase());
+      }
+
+      final parsedTime =
+          DateTime.tryParse((log['dateTime'] ?? '').toString()) ?? endDate;
+      final status = (log['status'] ?? 'Logged').toString();
+
+      reportItems.add(
+        DoseLogReportItem(
+          scheduledTime: parsedTime,
+          takenTime: status.toLowerCase() == 'taken' ? parsedTime : null,
+          medicationName: displayTitle,
+          dosage: (log['dosage'] ?? '').toString().isNotEmpty
+              ? log['dosage'].toString()
+              : (med?.saltComposition ?? '-'),
+          status: status,
+          remainingStock: med?.inventoryCount ?? 0,
+          notes: med != null ? '${med.frequency} | Scheduled: ${med.scheduleTime}' : '',
+        ),
+      );
+    }
+
+    // 2. Include all remaining active medicines so every prescribed medicine appears
+    for (final med in medicines) {
+      final alreadyIncluded =
+          includedMedNames.contains(med.name.toLowerCase()) ||
+              (med.companyName.isNotEmpty &&
+                  includedMedNames.contains(med.companyName.toLowerCase()));
+
+      if (!alreadyIncluded) {
+        final displayTitle = med.companyName.isNotEmpty
+            ? (med.saltComposition.isNotEmpty
+                ? '${med.companyName} (${med.saltComposition})'
+                : med.companyName)
+            : med.name;
+
+        final parsedSched =
+            DateTime.tryParse(med.scheduledTime ?? '') ?? endDate;
+
+        reportItems.add(
+          DoseLogReportItem(
+            scheduledTime: parsedSched,
+            takenTime: null,
+            medicationName: displayTitle,
+            dosage: med.saltComposition.isNotEmpty
+                ? med.saltComposition
+                : (med.dosage.isNotEmpty ? med.dosage : '-'),
+            status: 'Active (${med.frequency})',
+            remainingStock: med.inventoryCount,
+            notes: 'Scheduled at ${med.scheduleTime}',
+          ),
+        );
+      }
+    }
+
+    if (!mounted) return;
 
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => PdfPreviewScreen(
-          logs: logs,
+          logs: reportItems,
           startDate: startDate,
           endDate: endDate,
         ),
@@ -185,287 +257,272 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     )
                   else
                     ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: medProvider.medicines.length,
-                      itemBuilder: (context, index) {
-                        final med = medProvider.medicines[index];
-                        final bool isLowStock = med.inventoryCount <= 3;
-                        final bool isOutOfStock = med.inventoryCount == 0;
+  shrinkWrap: true,
+  physics: const NeverScrollableScrollPhysics(),
+  itemCount: medProvider.medicines.length,
+  itemBuilder: (context, index) {
+    final med = medProvider.medicines[index];
+    final bool isLowStock = med.inventoryCount <= 3;
+    final bool isOutOfStock = med.inventoryCount == 0;
+    final String displayCompany =
+        med.companyName.isNotEmpty ? med.companyName : med.name;
+    final String displaySalts = med.saltComposition;
 
-                        return Dismissible(
-                          key: Key(med.id.toString()),
-                          direction: DismissDirection.endToStart,
-                          background: Container(
-                            color: Colors.red,
-                            alignment: Alignment.centerRight,
-                            padding: const EdgeInsets.only(right: 20),
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
-                            ),
-                            child: const Icon(Icons.delete,
-                                color: Colors.white, size: 28),
-                          ),
-                          confirmDismiss: (direction) async {
-                            return await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('Delete Medication'),
-                                    content: Text(
-                                        'Are you sure you want to delete "${med.name}"?'),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.of(ctx).pop(false),
-                                        child: const Text('Cancel'),
-                                      ),
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.of(ctx).pop(true),
-                                        child: const Text('Delete',
-                                            style:
-                                                TextStyle(color: Colors.red)),
-                                      ),
-                                    ],
-                                  ),
-                                ) ??
-                                false;
-                          },
-                          onDismissed: (direction) {
-                            if (med.id != null) {
-                              context
-                                  .read<MedicineProvider>()
-                                  .deleteMedicine(med.id!);
-                              NotificationService().cancelNotification(med.id!);
+    return Dismissible(
+      key: Key(med.id.toString()),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        color: Colors.red,
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        margin: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 8,
+        ),
+        child: const Icon(Icons.delete, color: Colors.white, size: 28),
+      ),
+      confirmDismiss: (direction) async {
+        return await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Delete Medication'),
+                content: Text(
+                  'Are you sure you want to delete "$displayCompany"?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: const Text(
+                      'Delete',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  ),
+                ],
+              ),
+            ) ??
+            false;
+      },
+      onDismissed: (direction) {
+        if (med.id != null) {
+          context.read<MedicineProvider>().deleteMedicine(med.id!);
+          NotificationService().cancelNotification(med.id!);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$displayCompany deleted')),
+          );
+        }
+      },
+      child: Card(
+        margin: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 8,
+        ),
+        elevation: 2,
+        child: Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => AddEditMedicineScreen(
+                        medicineToEdit: med,
+                      ),
+                    ),
+                  );
+                  if (mounted) {
+                    context.read<MedicineProvider>().fetchMedicines();
+                  }
+                },
+                leading: CircleAvatar(
+                  backgroundColor: isLowStock ? Colors.orange : Colors.teal,
+                  child: const Icon(Icons.medication, color: Colors.white),
+                ),
+                title: Text(
+                  displayCompany,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                  ),
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (displaySalts.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Salts: $displaySalts',
+                        style: TextStyle(
+                          color: Colors.teal.shade800,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Text(
+                      '${med.frequency} | Time: ${_formatTime(DateTime.tryParse(med.scheduledTime ?? ''))}',
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isOutOfStock
+                          ? 'OUT OF STOCK'
+                          : 'Stock remaining: ${med.inventoryCount}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: isLowStock ? Colors.red : Colors.grey[700],
+                      ),
+                    ),
+                  ],
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        Icons.check_circle_outline,
+                        color: isOutOfStock ? Colors.grey : Colors.green,
+                        size: 28,
+                      ),
+                      tooltip: 'Take Dose',
+                      onPressed: isOutOfStock || med.id == null
+                          ? null
+                          : () {
+                              context.read<MedicineProvider>().markAsTaken(med.id!);
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('${med.name} deleted')),
-                              );
-                            }
-                          },
-                          child: Card(
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
-                            ),
-                            elevation: 2,
-                            child: Padding(
-                              padding: const EdgeInsets.all(12.0),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    onTap: () async {
-                                      await Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              AddEditMedicineScreen(
-                                            medicineToEdit: med,
-                                          ),
-                                        ),
-                                      );
-                                      if (mounted) {
-                                        context
-                                            .read<MedicineProvider>()
-                                            .fetchMedicines();
-                                      }
-                                    },
-                                    leading: CircleAvatar(
-                                      backgroundColor: isLowStock
-                                          ? Colors.orange
-                                          : Colors.teal,
-                                      child: const Icon(Icons.medication,
-                                          color: Colors.white),
-                                    ),
-                                    title: Text(
-                                      med.name,
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 18),
-                                    ),
-                                    subtitle: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        const SizedBox(height: 4),
-                                        Text(
-                                            '${med.frequency} | Time: ${_formatTime(med.scheduledTime)}'),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          isOutOfStock
-                                              ? 'OUT OF STOCK'
-                                              : 'Stock remaining: ${med.inventoryCount}',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: isLowStock
-                                                ? Colors.red
-                                                : Colors.grey[700],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          icon: Icon(
-                                            Icons.check_circle_outline,
-                                            color: isOutOfStock
-                                                ? Colors.grey
-                                                : Colors.green,
-                                            size: 28,
-                                          ),
-                                          tooltip: 'Take Dose',
-                                          onPressed: isOutOfStock ||
-                                                  med.id == null
-                                              ? null
-                                              : () {
-                                                  context
-                                                      .read<MedicineProvider>()
-                                                      .markAsTaken(med.id!);
-                                                  ScaffoldMessenger.of(context)
-                                                      .showSnackBar(
-                                                    SnackBar(
-                                                      content: Text(
-                                                        'Took dose of ${med.name}. Remaining: ${med.inventoryCount - 1}',
-                                                      ),
-                                                      duration: const Duration(
-                                                          seconds: 2),
-                                                    ),
-                                                  );
-                                                },
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(Icons.edit,
-                                              color: Colors.teal),
-                                          tooltip: 'Edit Medication',
-                                          onPressed: () async {
-                                            await Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (context) =>
-                                                    AddEditMedicineScreen(
-                                                  medicineToEdit: med,
-                                                ),
-                                              ),
-                                            );
-                                            if (mounted) {
-                                              context
-                                                  .read<MedicineProvider>()
-                                                  .fetchMedicines();
-                                            }
-                                          },
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                              Icons.delete_outline,
-                                              color: Colors.redAccent),
-                                          tooltip: 'Delete Medication',
-                                          onPressed: () async {
-                                            final confirm = await showDialog<
-                                                        bool>(
-                                                  context: context,
-                                                  builder: (ctx) => AlertDialog(
-                                                    title: const Text(
-                                                        'Delete Medication'),
-                                                    content: Text(
-                                                        'Are you sure you want to delete "${med.name}"?'),
-                                                    actions: [
-                                                      TextButton(
-                                                        onPressed: () =>
-                                                            Navigator.of(ctx)
-                                                                .pop(false),
-                                                        child: const Text(
-                                                            'Cancel'),
-                                                      ),
-                                                      TextButton(
-                                                        onPressed: () =>
-                                                            Navigator.of(ctx)
-                                                                .pop(true),
-                                                        child: const Text(
-                                                            'Delete',
-                                                            style: TextStyle(
-                                                                color: Colors
-                                                                    .red)),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ) ??
-                                                false;
-
-                                            if (confirm && med.id != null) {
-                                              context
-                                                  .read<MedicineProvider>()
-                                                  .deleteMedicine(med.id!);
-                                              NotificationService()
-                                                  .cancelNotification(med.id!);
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(
-                                                SnackBar(
-                                                    content: Text(
-                                                        '${med.name} deleted')),
-                                              );
-                                            }
-                                          },
-                                        ),
-                                      ],
-                                    ),
+                                SnackBar(
+                                  content: Text(
+                                    'Took dose of $displayCompany. Remaining: ${med.inventoryCount - 1}',
                                   ),
-                                  if (med.skippedCount > 0) ...[
-                                    const SizedBox(height: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 12, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        color: Colors.amber.shade100,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                            color: Colors.amber.shade700),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(Icons.warning_amber_rounded,
-                                              color: Colors.amber.shade900),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              'Warning: ${med.skippedCount} dose(s) marked as skipped!',
-                                              style: TextStyle(
-                                                color: Colors.amber.shade900,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                          ),
-                                          TextButton(
-                                            onPressed: () {
-                                              if (med.id != null) {
-                                                context
-                                                    .read<MedicineProvider>()
-                                                    .clearSkippedWarning(
-                                                        med.id!);
-                                              }
-                                            },
-                                            child: const Text(
-                                              'Dismiss',
-                                              style: TextStyle(
-                                                  color: Colors.teal,
-                                                  fontWeight: FontWeight.bold),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.edit, color: Colors.teal),
+                      tooltip: 'Edit Medication',
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => AddEditMedicineScreen(
+                              medicineToEdit: med,
                             ),
                           ),
                         );
+                        if (mounted) {
+                          context.read<MedicineProvider>().fetchMedicines();
+                        }
                       },
                     ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        color: Colors.redAccent,
+                      ),
+                      tooltip: 'Delete Medication',
+                      onPressed: () async {
+                        final confirm = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('Delete Medication'),
+                                content: Text(
+                                  'Are you sure you want to delete "$displayCompany"?',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(false),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(true),
+                                    child: const Text(
+                                      'Delete',
+                                      style: TextStyle(color: Colors.red),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ) ??
+                            false;
+
+                        if (confirm && med.id != null) {
+                          context.read<MedicineProvider>().deleteMedicine(med.id!);
+                          NotificationService().cancelNotification(med.id!);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('$displayCompany deleted')),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              if (med.skippedCount > 0) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade700),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        color: Colors.amber.shade900,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Warning: ${med.skippedCount} dose(s) marked as skipped!',
+                          style: TextStyle(
+                            color: Colors.amber.shade900,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          if (med.id != null) {
+                            context
+                                .read<MedicineProvider>()
+                                .clearSkippedWarning(med.id!);
+                          }
+                        },
+                        child: const Text(
+                          'Dismiss',
+                          style: TextStyle(
+                            color: Colors.teal,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  },
+)
                 ],
               ),
             ),
@@ -701,7 +758,7 @@ class _OtcInventoryBoxState extends State<OtcInventoryBox> {
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
                         itemCount: _otcList.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        separatorBuilder: (_, _) => const Divider(height: 1),
                         itemBuilder: (context, index) {
                           final item = _otcList[index];
                           final bool isLow = item.quantity <= 3;
