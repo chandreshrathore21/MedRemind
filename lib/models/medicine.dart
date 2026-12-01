@@ -1,80 +1,91 @@
 class Medicine {
   final int? id;
   final String name;
+  final String companyName;
+  final String saltComposition;
   final String dosage;
   final String frequency;
-  final String scheduleTime;
-  final DateTime? scheduledTime; // Nullable
   final int inventoryCount;
+  final String scheduleTime;
+  final String? scheduledTime;
   final int skippedCount;
   final bool isAlarm;
 
-  const Medicine({
+  Medicine({
     this.id,
     required this.name,
-    this.dosage = '',
+    this.companyName = '',
+    this.saltComposition = '',
+    required this.dosage,
     required this.frequency,
+    required this.inventoryCount,
     required this.scheduleTime,
-    this.scheduledTime, // Optional parameter
-    this.inventoryCount = 0,
+    this.scheduledTime,
     this.skippedCount = 0,
     this.isAlarm = false,
   });
 
-  /// Copy instance with updated fields
   Medicine copyWith({
     int? id,
     String? name,
+    String? companyName,
+    String? saltComposition,
     String? dosage,
     String? frequency,
-    String? scheduleTime,
-    DateTime? scheduledTime,
     int? inventoryCount,
+    String? scheduleTime,
+    String? scheduledTime,
     int? skippedCount,
     bool? isAlarm,
   }) {
     return Medicine(
       id: id ?? this.id,
       name: name ?? this.name,
+      companyName: companyName ?? this.companyName,
+      saltComposition: saltComposition ?? this.saltComposition,
       dosage: dosage ?? this.dosage,
       frequency: frequency ?? this.frequency,
+      inventoryCount: inventoryCount ?? this.inventoryCount,
       scheduleTime: scheduleTime ?? this.scheduleTime,
       scheduledTime: scheduledTime ?? this.scheduledTime,
-      inventoryCount: inventoryCount ?? this.inventoryCount,
       skippedCount: skippedCount ?? this.skippedCount,
       isAlarm: isAlarm ?? this.isAlarm,
     );
   }
 
-  /// Convert Medicine object into a Map for SQLite
   Map<String, dynamic> toMap() {
     return {
-      if (id != null) 'id': id,
+      'id': id,
       'name': name,
+      'companyName': companyName,
+      'saltComposition': saltComposition,
       'dosage': dosage,
       'frequency': frequency,
-      'scheduleTime': scheduleTime,
-      'scheduledTime': scheduledTime?.toIso8601String(),
       'inventoryCount': inventoryCount,
+      'scheduleTime': scheduleTime,
+      'scheduledTime': scheduledTime,
       'skippedCount': skippedCount,
-      'isAlarm': isAlarm ? 1 : 0, // SQLite stores booleans as 1 or 0
+      'isAlarm': isAlarm ? 1 : 0,
     };
   }
 
-  /// Construct Medicine object from SQLite Map
   factory Medicine.fromMap(Map<String, dynamic> map) {
+    final String parsedName = (map['name'] ?? '') as String;
+    final String parsedCompany = (map['companyName'] ?? '') as String;
+    final String parsedSalts = (map['saltComposition'] ?? '') as String;
+
     return Medicine(
       id: map['id'] as int?,
-      name: map['name'] as String? ?? '',
-      dosage: map['dosage'] as String? ?? '',
-      frequency: map['frequency'] as String? ?? '',
-      scheduleTime: map['scheduleTime'] as String? ?? '00:00',
-      scheduledTime: map['scheduledTime'] != null
-          ? DateTime.parse(map['scheduledTime'])
-          : DateTime.now(),
-      inventoryCount: map['inventoryCount'] as int? ?? 0,
-      skippedCount: map['skippedCount'] as int? ?? 0,
-      isAlarm: (map['isAlarm'] as int? ?? 0) == 1,
+      name: parsedName,
+      companyName: parsedCompany.isNotEmpty ? parsedCompany : parsedName,
+      saltComposition: parsedSalts,
+      dosage: (map['dosage'] ?? '') as String,
+      frequency: (map['frequency'] ?? '') as String,
+      inventoryCount: (map['inventoryCount'] ?? 0) as int,
+      scheduleTime: (map['scheduleTime'] ?? '') as String,
+      scheduledTime: map['scheduledTime'] as String?,
+      skippedCount: (map['skippedCount'] ?? 0) as int,
+      isAlarm: (map['isAlarm'] ?? 0) == 1,
     );
   }
 }

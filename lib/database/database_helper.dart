@@ -1,3 +1,4 @@
+import 'dart:async' show Future;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/medicine.dart';
@@ -21,7 +22,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 6, // Bumped version for schema upgrades
+      version: 8, // Bumped version for schema upgrades
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
     );
@@ -32,6 +33,8 @@ class DatabaseHelper {
       CREATE TABLE medicines (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
+        companyName TEXT NOT NULL DEFAULT '',
+        saltComposition TEXT NOT NULL DEFAULT '',
         dosage TEXT DEFAULT '',
         frequency TEXT NOT NULL,
         inventoryCount INTEGER NOT NULL,
@@ -51,6 +54,16 @@ class DatabaseHelper {
         expiryDate TEXT
       )
     ''');
+    await db.execute('''
+      CREATE TABLE adherence_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        medicineName TEXT NOT NULL,
+        dosage TEXT NOT NULL,
+        status TEXT NOT NULL,
+        dateTime TEXT NOT NULL
+      )
+    ''');
+    return ;
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -92,8 +105,36 @@ class DatabaseHelper {
         // Ignore if column already exists
       }
     }
+    return ;
+  }
+// --- Adherence Logs Operations ---
+
+  Future<void> insertLog({
+    required String medicineName,
+    required String dosage,
+    required String status,
+  }) async {
+    final db = await database;
+    await db.insert('adherence_logs', {
+      'medicineName': medicineName,
+      'dosage': dosage,
+      'status': status,
+      'dateTime': DateTime.now().toIso8601String(),
+    });
+    return ;
   }
 
+ Future<List<Map<String, dynamic>>> getLogsForDays(int days) async {
+    final db = await database;
+    final cutoffDate =
+        DateTime.now().subtract(Duration(days: days)).toIso8601String();
+    return await db.query(
+      'adherence_logs',
+      where: 'dateTime >= ?',
+      whereArgs: [cutoffDate],
+      orderBy: 'dateTime DESC',
+    );
+  }
   // --- Scheduled Medicines CRUD Operations ---
 
   Future<int> insertMedicine(Medicine medicine) async {
@@ -162,5 +203,6 @@ class DatabaseHelper {
   Future<void> close() async {
     final db = await instance.database;
     await db.close();
+    return ;
   }
 }
