@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'models/medicine.dart';
 import 'database/database_helper.dart';
 import 'notification_service.dart';
@@ -35,12 +34,13 @@ class MedicineProvider with ChangeNotifier {
 
       // 2. Schedule notification if a scheduled time exists
       if (medicine.scheduledTime != null) {
+        final scheduledTimeParts = medicine.scheduledTime!.split(':');
         await NotificationService().scheduleNotification(
   id: insertedId,
   title: medicine.name,
   body: 'Time to take your ${medicine.dosage}',
-  hour: medicine.scheduledTime!.hour,
-  minute: medicine.scheduledTime!.minute,
+  hour: int.parse(scheduledTimeParts[0]),
+  minute: int.parse(scheduledTimeParts[1]),
   isAlarm: medicine.isAlarm,
 );
       }
@@ -63,12 +63,13 @@ class MedicineProvider with ChangeNotifier {
 
         // Reschedule if valid scheduled time exists
         if (medicine.scheduledTime != null) {
+          final scheduledTimeParts = medicine.scheduledTime!.split(':');
           await NotificationService().scheduleNotification(
             id: medicine.id!,
             title: 'Time for ${medicine.name}',
             body: 'Dosage: ${medicine.dosage}. Tap to mark as taken.',
-            hour: medicine.scheduledTime!.hour,
-            minute: medicine.scheduledTime!.minute,
+            hour: int.parse(scheduledTimeParts[0]),
+            minute: int.parse(scheduledTimeParts[1]),
             isAlarm: medicine.isAlarm,
           );
         }
